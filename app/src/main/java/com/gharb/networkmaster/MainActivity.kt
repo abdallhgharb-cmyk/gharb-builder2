@@ -123,7 +123,7 @@ class MainActivity : Activity() {
         val permission = Build.VERSION.SDK_INT < 23 ||
             checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         val version = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
-        val network = if (permission) runCatching { networkName(tm.dataNetworkType) }.getOrDefault("غير متاح") else "يتطلب إذن قراءة حالة الهاتف"
+        val network = if (permission) runCatching { networkName(if (Build.VERSION.SDK_INT >= 24) tm.dataNetworkType else tm.networkType) }.getOrDefault("غير متاح") else "يتطلب إذن قراءة حالة الهاتف"
         val operator = if (permission) runCatching { tm.networkOperatorName.ifBlank { "غير معروف" } }.getOrDefault("غير متاح") else "مقيد بالصلاحية"
         val sim = if (permission) runCatching { simStateName(tm.simState) }.getOrDefault("غير متاح") else "مقيد بالصلاحية"
         val phone = if (packageManager.hasSystemFeature("android.hardware.telephony")) "يدعم الاتصال الخلوي" else "لا توجد ميزة اتصال خلوي معلنة"
