@@ -81,7 +81,7 @@ class MainActivity : Activity() {
         addButton("طلب صلاحية معلومات الهاتف", dark) { requestPhonePermissionIfNeeded(force = true) }
 
         addSection("أوضاع الشبكة المتاحة حسب الجهاز")
-        addText("اضغط على الوضع لفتح إعدادات الشبكة. التطبيق لا يستطيع فرض نوع الشبكة مباشرة على معظم أجهزة أندرويد؛ ذلك يتطلب صلاحية نظام محمية أو دعماً خاصاً من الشركة.", 13f, muted, false, 10)
+        addText("اختر الوضع المطلوب لفتح شاشة معلومات الراديو/اختيار نوع الشبكة المخفية إذا كانت الشركة المصنّعة تسمح بها. في هذه الشاشة اختر Preferred network type يدوياً. بعض الهواتف لا تعرضها للتطبيقات الخارجية، وعندها نفتح إعدادات الشبكة المعتادة.", 13f, muted, false, 10)
         modes.forEach { mode ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -98,7 +98,7 @@ class MainActivity : Activity() {
             }
             row.addView(label)
             val button = Button(this).apply {
-                text = "إعدادات"
+                text = "اختيار"
                 textSize = 12f
                 setOnClickListener { openNetworkSettings(mode.name) }
             }
@@ -149,15 +149,41 @@ class MainActivity : Activity() {
     }
 
     private fun openNetworkSettings(mode: String) {
-        val intents = listOf(
+        // Many Play Store network-mode utilities do not change the modem directly:
+        // they launch the manufacturer's hidden RadioInfo/testing screen when exported.
+        val hiddenScreens = listOf(
+            Intent(Intent.ACTION_MAIN).setClassName("com.android.settings", "com.android.settings.RadioInfo"),
+            Intent(Intent.ACTION_MAIN).setClassName("com.android.phone", "com.android.phone.settings.RadioInfo"),
+            Intent(Intent.ACTION_MAIN).setClassName("com.android.settings", "com.android.settings.TestingSettings")
+        )
+        for (candidate in hiddenScreens) {
+            try {
+                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(candidate)
+                Toast.makeText(this, "اختر Preferred network type ثم حدد $mode", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {
+                // The activity may be absent or protected on this manufacturer.
+            }
+        }
+
+        val fallbacks = listOf(
             Intent("android.settings.NETWORK_OPERATOR_SETTINGS"),
             Intent(Settings.ACTION_WIRELESS_SETTINGS),
             Intent(Settings.ACTION_SETTINGS)
         )
-        val intent = intents.firstOrNull { it.resolveActivity(packageManager) != null }
-        if (intent != null) startActivity(intent)
-        else Toast.makeText(this, "إعدادات الشبكة غير متاحة على هذا الجهاز", Toast.LENGTH_LONG).show()
-        Toast.makeText(this, "اختر $mode يدوياً إذا كان جهازك يتيحه", Toast.LENGTH_LONG).show()
+        for (candidate in fallbacks) {
+            try {
+                if (candidate.resolveActivity(packageManager) != null) {
+                    startActivity(candidate)
+                    Toast.makeText(this, "لم يسمح الهاتف بفتح القائمة المتقدمة. ابحث عن نوع الشبكة المفضل واختر $mode إذا كان متاحاً.", Toast.LENGTH_LONG).show()
+                    return
+                }
+            } catch (_: Exception) {
+                // Try the next system settings screen.
+            }
+        }
+        Toast.makeText(this, "إعدادات الشبكة غير متاحة على هذا الجهاز", Toast.LENGTH_LONG).show()
     }
 
     private fun networkName(type: Int): String = when (type) {
