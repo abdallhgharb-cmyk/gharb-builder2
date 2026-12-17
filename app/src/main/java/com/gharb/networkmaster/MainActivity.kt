@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
                 if (showPlayer && selected?.isVideo == true && controller != null) {
                     Card(colors = CardDefaults.cardColors(containerColor = Color.Black), modifier = Modifier.fillMaxWidth().then(if (fullScreen) Modifier.weight(1f) else Modifier)) {
                         AndroidView(
-                            modifier = Modifier.fillMaxWidth().then(if (fullScreen) Modifier.heightIn(min = 260.dp).weight(1f) else Modifier.height(220.dp)),
+                            modifier = Modifier.fillMaxWidth().then(if (fullScreen) Modifier.heightIn(min = 260.dp).fillMaxHeight() else Modifier.height(220.dp)),
                             factory = { ctx -> PlayerView(ctx).apply {
                                 player = controller
                                 useController = false
