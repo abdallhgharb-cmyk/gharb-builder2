@@ -1,11 +1,14 @@
 package com.gharb.mediaplayerpro
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,13 +32,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.ui.PlayerView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.delay
 
 private val Ink = Color(0xFF101116)
 private val Panel = Color(0xFF1C1E26)
@@ -47,174 +53,288 @@ data class MediaEntry(val uri: Uri, val title: String, val artist: String, val d
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
-    private var permissionState by mutableStateOf(false)
     private var controllerState by mutableStateOf<MediaController?>(null)
-    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionState = hasMediaPermission(); loadMedia() }
+    private var mediaState by mutableStateOf<List<MediaEntry>>(emptyList())
+    private var permissionState by mutableStateOf(false)
+    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionState = hasMediaPermission()
+        loadMedia()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        connectController()
         permissionState = hasMediaPermission()
-        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = permissionState) }
-        if (!hasMediaPermission()) requestMediaPermissions() else loadMedia()
+        connectController()
+        setContent {
+            PlayerApp(
+                items = mediaState,
+                controller = controllerState,
+                permissionGranted = permissionState,
+                onPlay = { play(it) },
+                onLoad = { loadMedia() },
+                onPermission = { requestMediaPermissions() },
+                onPip = { enterVideoPip() }
+            )
+        }
+        if (!permissionState) requestMediaPermissions() else loadMedia()
     }
 
     private fun connectController() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture?.addListener({ runCatching { mediaController = controllerFuture?.get(); controllerState = mediaController } }, ContextCompat.getMainExecutor(this))
+        controllerFuture?.addListener({
+            runCatching {
+                mediaController = controllerFuture?.get()
+                controllerState = mediaController
+            }
+        }, ContextCompat.getMainExecutor(this))
     }
 
     private fun play(item: MediaEntry) {
         val c = mediaController ?: return
-        val all = currentItems
+        val all = mediaState
         val index = all.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
         c.setMediaItems(all.map { MediaItem.fromUri(it.uri) }, index, 0L)
         c.prepare()
         c.play()
     }
 
-    private var currentItems: List<MediaEntry> = emptyList()
-
-    private fun hasMediaPermission(): Boolean {
-        val needed = mediaPermissions()
-        return needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
-    }
+    private fun hasMediaPermission(): Boolean = mediaPermissions().any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED } &&
+        (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED)
 
     private fun mediaPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    private fun requestMediaPermissions() = requestPermissions.launch(mediaPermissions())
+    private fun requestMediaPermissions() { requestPermissions.launch(mediaPermissions()) }
 
     private fun loadMedia() {
         if (!hasMediaPermission()) return
         val result = mutableListOf<MediaEntry>()
         val volumes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.getExternalVolumeNames(this) else setOf("external")
         for (volume in volumes) {
-            for ((isVideo, collection) in listOf(false to (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), true to (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI))) {
-                val projection = if (isVideo) arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-                    else arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)
+            val sources = listOf(
+                Triple(false, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)),
+                Triple(true, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME))
+            )
+            for ((isVideo, collection, projection) in sources) {
                 val sort = if (isVideo) "${MediaStore.Video.Media.DATE_ADDED} DESC" else "${MediaStore.Audio.Media.DATE_ADDED} DESC"
                 runCatching {
                     contentResolver.query(collection, projection, null, null, sort)?.use { cursor ->
                         val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                        val titleCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME.takeIf { isVideo } ?: MediaStore.Audio.Media.TITLE)
+                        val titleName = if (isVideo) MediaStore.Video.Media.DISPLAY_NAME else MediaStore.Audio.Media.TITLE
+                        val titleCol = cursor.getColumnIndexOrThrow(titleName)
                         val durationCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
-                        val folderCol = cursor.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.BUCKET_DISPLAY_NAME else MediaStore.Audio.Media.ALBUM)
+                        val folderName = if (isVideo) MediaStore.Video.Media.BUCKET_DISPLAY_NAME else MediaStore.Audio.Media.ALBUM
+                        val folderCol = cursor.getColumnIndex(folderName)
                         while (cursor.moveToNext()) {
                             val id = cursor.getLong(idCol)
                             val uri = Uri.withAppendedPath(collection, id.toString())
-                            result += MediaEntry(uri, cursor.getString(titleCol) ?: "بدون عنوان", "", cursor.getLong(durationCol), isVideo, cursor.getString(folderCol) ?: "ملفات أخرى")
+                            result += MediaEntry(uri, cursor.getString(titleCol) ?: "بدون عنوان", "", cursor.getLong(durationCol), isVideo,
+                                if (folderCol >= 0) cursor.getString(folderCol) ?: "ملفات أخرى" else "ملفات أخرى")
                         }
                     }
                 }
             }
         }
-        currentItems = result
-        runOnUiThread { /* Compose refreshes through its load callback state */ }
-        mediaState = result
+        mediaState = result.sortedByDescending { it.duration }
     }
 
-    private var mediaState by mutableStateOf<List<MediaEntry>>(emptyList())
+    private fun enterVideoPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mediaController?.isPlaying == true && mediaController?.currentMediaItem != null) enterVideoPip()
+    }
+
     override fun onDestroy() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         super.onDestroy()
     }
 
     @Composable
-    private fun PlayerApp(onPlay: (MediaEntry) -> Unit, onLoad: () -> Unit, permissionGranted: Boolean) {
+    private fun PlayerApp(
+        items: List<MediaEntry>,
+        controller: MediaController?,
+        permissionGranted: Boolean,
+        onPlay: (MediaEntry) -> Unit,
+        onLoad: () -> Unit,
+        onPermission: () -> Unit,
+        onPip: () -> Unit
+    ) {
         var tab by remember { mutableStateOf("الكل") }
         var query by remember { mutableStateOf("") }
         var selected by remember { mutableStateOf<MediaEntry?>(null) }
-        var refresh by remember { mutableIntStateOf(0) }
-        val itemsNow = mediaState
-        val activeController = controllerState
-        val filtered = itemsNow.filter {
-            (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) &&
-                (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true))
+        var position by remember { mutableLongStateOf(0L) }
+        var duration by remember { mutableLongStateOf(0L) }
+        var dragging by remember { mutableStateOf(false) }
+        var seekValue by remember { mutableFloatStateOf(0f) }
+        var speed by remember { mutableFloatStateOf(1f) }
+        var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+        var rotated by remember { mutableStateOf(false) }
+        var hd by remember { mutableStateOf(false) }
+        var showPlayer by remember { mutableStateOf(false) }
+        val context = LocalContext.current
+
+        LaunchedEffect(controller) {
+            while (true) {
+                controller?.let {
+                    if (!dragging) position = it.currentPosition.coerceAtLeast(0L)
+                    duration = it.duration.takeIf { d -> d > 0 } ?: 0L
+                    selected = items.firstOrNull { e -> e.uri.toString() == it.currentMediaItem?.localConfiguration?.uri?.toString() } ?: selected
+                }
+                delay(400)
+            }
         }
+
         MaterialTheme(colorScheme = darkColorScheme(primary = Orange, background = Ink, surface = Panel)) {
-            Column(Modifier.fillMaxSize().background(Ink).padding(horizontal = 18.dp)) {
-                Spacer(Modifier.height(18.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxSize().background(Ink).padding(horizontal = 14.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("MEDIA PLAYER", color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                        Text("مشغل الوسائط", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("MEDIA PLAYER PRO", color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                        Text("مشغل الوسائط", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     }
-                    IconButton(onClick = { onLoad(); refresh++ }) { Icon(Icons.Default.Refresh, null, tint = Color.White) }
+                    IconButton(onClick = onLoad) { Icon(Icons.Default.Refresh, "تحديث", tint = Color.White) }
                 }
-                Spacer(Modifier.height(16.dp))
-                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.LibraryMusic, null, tint = Orange, modifier = Modifier.size(28.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text("مكتبتك بين يديك", color = Color.White, fontWeight = FontWeight.Bold)
-                                Text("${itemsNow.count { it.isVideo }} فيديو • ${itemsNow.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
+
+                if (showPlayer && selected?.isVideo == true && controller != null) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.Black), modifier = Modifier.fillMaxWidth()) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxWidth().height(220.dp),
+                            factory = { ctx -> PlayerView(ctx).apply {
+                                player = controller
+                                useController = false
+                                resizeMode = resizeMode
+                                setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                                keepScreenOn = true
+                            } },
+                            update = { view ->
+                                view.player = controller
+                                view.resizeMode = resizeMode
+                                view.rotation = if (rotated) 90f else 0f
                             }
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(selected?.title ?: "الفيديو", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = onPip) { Icon(Icons.Default.PictureInPictureAlt, "نافذة عائمة", tint = Orange) }
+                        IconButton(onClick = { showPlayer = false }) { Icon(Icons.Default.Close, "إغلاق", tint = Muted) }
+                    }
+                    Slider(
+                        value = if (dragging) seekValue else if (duration > 0) position.toFloat().coerceIn(0f, duration.toFloat()) else 0f,
+                        onValueChange = { dragging = true; seekValue = it },
+                        onValueChangeFinished = { controller.seekTo(seekValue.toLong()); dragging = false },
+                        valueRange = 0f..(duration.coerceAtLeast(1L).toFloat()),
+                        colors = SliderDefaults.colors(thumbColor = Orange, activeTrackColor = Orange)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(timeText(position), color = Muted, fontSize = 11.sp)
+                        Text(timeText(duration), color = Muted, fontSize = 11.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { controller.seekTo((controller.currentPosition - 10000).coerceAtLeast(0)) }) { Icon(Icons.Default.Replay10, "رجوع 10 ثوان", tint = Color.White) }
+                        IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
+                            Icon(if (controller.isPlaying) Icons.Default.PauseCircle else Icons.Default.PlayCircle, "تشغيل وإيقاف", tint = Orange, modifier = Modifier.size(42.dp))
                         }
-                        Spacer(Modifier.height(14.dp))
-                        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…", color = Muted) }, leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Orange, unfocusedBorderColor = Color.DarkGray))
+                        IconButton(onClick = { controller.seekTo((controller.currentPosition + 10000).coerceAtMost(duration)) }) { Icon(Icons.Default.Forward10, "تقديم 10 ثوان", tint = Color.White) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            speed = when (speed) { 0.5f -> 0.75f; 0.75f -> 1f; 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 0.5f }
+                            controller.setPlaybackSpeed(speed)
+                        }) { Text("السرعة ${speed}x", color = Orange) }
+                        TextButton(onClick = {
+                            resizeMode = when (resizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        }) { Text(if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) "ملاءمة" else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "قص/تكبير" else "ملء", color = Color.White) }
+                        TextButton(onClick = { rotated = !rotated }) { Text("تدوير", color = Color.White) }
+                        TextButton(onClick = {
+                            hd = !hd
+                            val builder = controller.trackSelectionParameters.buildUpon()
+                            if (hd) builder.setMaxVideoSize(3840, 2160) else builder.setMaxVideoSizeSd()
+                            controller.trackSelectionParameters = builder.build()
+                        }) { Text(if (hd) "HD: تشغيل" else "HD", color = Orange) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM }) { Text("تكبير الشاشة", color = Color.White) }
+                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }) { Text("إظهار كامل الإطار", color = Color.White) }
+                        TextButton(onClick = onPip) { Text("نافذة عائمة", color = Orange) }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Column(Modifier.padding(13.dp)) {
+                        Text("مكتبة الوسائط", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("${items.count { it.isVideo }} فيديو • ${items.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
+                        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
                     listOf("الكل", "الفيديو", "الموسيقى").forEach { name ->
                         FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Orange, selectedLabelColor = Color.Black, labelColor = Color.White))
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                val filtered = items.filter { (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) && (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true)) }
                 if (!permissionGranted) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.FolderOpen, null, tint = Orange, modifier = Modifier.size(48.dp))
-                            Text("اسمح بالوصول إلى ملفات الوسائط لعرض مكتبتك", color = Color.White)
-                            Button(onClick = { requestMediaPermissions() }, colors = ButtonDefaults.buttonColors(containerColor = Orange)) { Text("منح الإذن", color = Color.Black) }
+                            Text("اسمح بالوصول إلى ملفات الصوت والفيديو", color = Color.White)
+                            Button(onClick = onPermission) { Text("منح الإذن") }
                         }
                     }
                 } else if (filtered.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.VideoLibrary, null, tint = Muted, modifier = Modifier.size(48.dp))
-                            Text(if (itemsNow.isEmpty()) "لم يتم العثور على ملفات وسائط" else "لا توجد نتائج مطابقة", color = Color.White, fontWeight = FontWeight.Bold)
-                            Text("ضع ملفات الصوت والفيديو في جهازك ثم حدّث المكتبة", color = Muted, fontSize = 12.sp)
-                            TextButton(onClick = { onLoad(); refresh++ }) { Text("تحديث المكتبة", color = Orange) }
+                            Icon(Icons.Default.VideoLibrary, null, tint = Orange, modifier = Modifier.size(42.dp))
+                            Text("لا توجد ملفات في هذا التصنيف", color = Color.White)
+                            TextButton(onClick = onLoad) { Text("تحديث المكتبة", color = Orange) }
                         }
                     }
                 } else {
-                    Text("ملفاتك (${filtered.size})", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
-                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(filtered, key = { it.uri.toString() }) { entry ->
-                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).clickable { selected = entry; onPlay(entry) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(48.dp).background(Color(0xFF292B35), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                                    Icon(if (entry.isVideo) Icons.Default.PlayCircle else Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(26.dp))
-                                }
-                                Spacer(Modifier.width(12.dp))
+                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(13.dp)).clickable {
+                                selected = entry
+                                onPlay(entry)
+                                if (entry.isVideo) showPlayer = true
+                            }.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (entry.isVideo) Icons.Default.VideoFile else Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(30.dp))
+                                Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(entry.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(entry.folder, color = Muted, fontSize = 12.sp)
+                                    Text(entry.folder, color = Muted, fontSize = 11.sp)
                                 }
-                                IconButton(onClick = { selected = entry; onPlay(entry) }) { Icon(Icons.Default.PlayArrow, null, tint = Orange) }
+                                Text(timeText(entry.duration), color = Muted, fontSize = 11.sp)
+                                IconButton(onClick = { selected = entry; onPlay(entry); if (entry.isVideo) showPlayer = true }) { Icon(Icons.Default.PlayArrow, null, tint = Orange) }
                             }
                         }
                     }
                 }
-                selected?.let { entry ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF282A32)), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.GraphicEq, null, tint = Orange)
-                            Spacer(Modifier.width(8.dp))
-                            Text(entry.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { activeController?.playWhenReady = !(activeController?.isPlaying ?: false) }) { Icon(if (activeController?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Orange) }
-                            IconButton(onClick = { activeController?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
-                            IconButton(onClick = { selected = null }) { Icon(Icons.Default.Close, null, tint = Muted) }
-                        }
+                if (selected != null && (!showPlayer || selected?.isVideo != true)) {
+                    Row(Modifier.fillMaxWidth().background(Color(0xFF292B35), RoundedCornerShape(12.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.GraphicEq, null, tint = Orange)
+                        Text(selected?.title ?: "", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = { if (controller?.isPlaying == true) controller.pause() else controller?.play() }) { Icon(if (controller?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Orange) }
+                        IconButton(onClick = { controller?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
                     }
                 }
             }
         }
+    }
+
+    private fun timeText(ms: Long): String {
+        if (ms <= 0) return "00:00"
+        val total = ms / 1000
+        return "%02d:%02d".format(total / 60, total % 60)
     }
 }
