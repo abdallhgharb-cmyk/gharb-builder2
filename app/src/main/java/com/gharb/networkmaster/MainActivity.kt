@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                 items = mediaState,
                 controller = controllerState,
                 permissionGranted = permissionState,
+                videoPermissionGranted = canReadVideo(),
                 onPlay = { play(it) },
                 onLoad = { loadMedia() },
                 onPermission = { requestMediaPermissions() },
@@ -184,6 +185,7 @@ class MainActivity : ComponentActivity() {
         items: List<MediaEntry>,
         controller: MediaController?,
         permissionGranted: Boolean,
+        videoPermissionGranted: Boolean,
         onPlay: (MediaEntry) -> Unit,
         onLoad: () -> Unit,
         onPermission: () -> Unit,
@@ -301,6 +303,12 @@ class MainActivity : ComponentActivity() {
                         Text("مكتبة الوسائط", color = Color.White, fontWeight = FontWeight.Bold)
                         Text("${items.count { it.isVideo }} فيديو • ${items.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
                         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(12.dp))
+                    }
+                }
+                if (!fullScreen && Build.VERSION.SDK_INT >= 33 && !videoPermissionGranted) {
+                    Row(Modifier.fillMaxWidth().background(Color(0xFF39291E), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("إذن الفيديو غير مفعّل؛ قد لا تظهر مقاطعك.", color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onPermission) { Text("السماح بالفيديو", color = Orange) }
                     }
                 }
                 if (!fullScreen) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
