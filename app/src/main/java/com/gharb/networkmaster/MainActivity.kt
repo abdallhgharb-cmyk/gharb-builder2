@@ -1,258 +1,216 @@
-package com.gharb.networkmaster
+package com.gharb.mediaplayerpro
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
+import android.content.ComponentName
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
-import android.telephony.TelephonyManager
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
+import com.google.common.util.concurrent.ListenableFuture
 
-class MainActivity : Activity() {
-    private lateinit var root: LinearLayout
-    private lateinit var infoText: TextView
-    private lateinit var permissionText: TextView
-    private val teal = Color.rgb(14, 159, 138)
-    private val dark = Color.rgb(9, 45, 58)
-    private val ink = Color.rgb(28, 43, 52)
-    private val muted = Color.rgb(95, 112, 120)
+private val Ink = Color(0xFF101116)
+private val Panel = Color(0xFF1C1E26)
+private val Orange = Color(0xFFFF8A32)
+private val Muted = Color(0xFF9A9DA8)
 
-    data class Mode(val name: String, val detail: String)
-    private val modes = listOf(
-        Mode("GSM Only", "2G فقط"), Mode("GSM / WCDMA", "2G + 3G"),
-        Mode("WCDMA Only", "3G فقط"), Mode("CDMA / EVDO", "شبكات CDMA القديمة"),
-        Mode("LTE Only", "4G فقط"), Mode("LTE / WCDMA / GSM", "2G + 3G + 4G"),
-        Mode("NR Only", "5G فقط"), Mode("NR / LTE", "5G + 4G"),
-        Mode("NR / LTE / WCDMA", "5G + 4G + 3G"), Mode("Global / Auto", "اختيار تلقائي")
-    )
+data class MediaEntry(val uri: Uri, val title: String, val artist: String, val duration: Long, val isVideo: Boolean, val folder: String)
+
+class MainActivity : ComponentActivity() {
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { loadMedia() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        buildUi()
-        requestPhonePermissionIfNeeded()
-        refreshInfo()
+        connectController()
+        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = hasMediaPermission()) }
+        if (!hasMediaPermission()) requestMediaPermissions() else loadMedia()
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::infoText.isInitialized) refreshInfo()
+    private fun connectController() {
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(this, token).buildAsync()
+        controllerFuture?.addListener({ runCatching { mediaController = controllerFuture?.get() } }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun buildUi() {
-        val scroll = ScrollView(this)
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(28))
-            setBackgroundColor(Color.rgb(245, 248, 249))
-        }
-        scroll.addView(root)
-        setContentView(scroll)
-
-        val header = TextView(this).apply {
-            text = "NETWORK MODE MASTER\nمدير أوضاع الشبكة"
-            textSize = 23f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(24), dp(16), dp(24))
-            setBackgroundColor(dark)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        root.addView(header, matchWrap())
-        addText("إدارة وفحص الشبكات الخلوية", 16f, ink, true, 18)
-        addText("يعمل محلياً دون اتصال بالإنترنت • Android 5 إلى 17", 13f, muted, false, 8)
-
-        addSection("معلومات الجهاز والشبكة")
-        infoText = addPanel("جارٍ قراءة معلومات الهاتف...")
-        permissionText = addPanel("حالة الصلاحيات: جارٍ الفحص")
-        addButton("تحديث معلومات الشبكة", teal) { refreshInfo() }
-        addButton("طلب صلاحية معلومات الهاتف", dark) { requestPhonePermissionIfNeeded(force = true) }
-
-        addSection("أوضاع الشبكة المتاحة حسب الجهاز")
-        addText("اختر الوضع المطلوب لفتح شاشة معلومات الراديو/اختيار نوع الشبكة المخفية إذا كانت الشركة المصنّعة تسمح بها. في هذه الشاشة اختر Preferred network type يدوياً. بعض الهواتف لا تعرضها للتطبيقات الخارجية، وعندها نفتح إعدادات الشبكة المعتادة.", 13f, muted, false, 10)
-        modes.forEach { mode ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                setBackgroundColor(Color.WHITE)
-            }
-            val label = TextView(this).apply {
-                text = "${mode.name}\n${mode.detail}"
-                textSize = 15f
-                setTextColor(ink)
-                setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            row.addView(label)
-            val button = Button(this).apply {
-                text = "اختيار"
-                textSize = 12f
-                setOnClickListener { openNetworkSettings(mode.name) }
-            }
-            row.addView(button)
-            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.bottomMargin = dp(7)
-            root.addView(row, lp)
-        }
-
-        addSection("أدوات النظام")
-        addButton("فتح إعدادات الشبكة والشرائح", teal) { openNetworkSettings("عام") }
-        addButton("فتح معلومات التطبيق والصلاحيات", dark) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        }
-        addText("ملاحظات التوافق", 16f, ink, true, 8)
-        addText("• الحد الأدنى Android 5.0 (API 21).\n• قراءة نوع الشبكة تعتمد على دعم الجهاز وإصدار النظام.\n• 5G NR يحتاج مودماً وشريحة وشبكة تدعمه.\n• CDMA/EVDO قد لا يكون موجوداً في الهواتف الحديثة.\n• UMTS هو الاسم التقني المستخدم لشبكات 3G من عائلة WCDMA.\n• لا توجد صلاحية عادية تسمح للتطبيق بتغيير preferred network type على كل الأجهزة.", 13f, muted, false, 12)
-        addText("Network Mode Master • Gharb Labs", 12f, muted, false, 22)
+    private fun play(item: MediaEntry) {
+        val c = mediaController ?: return
+        val all = currentItems
+        val index = all.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
+        c.setMediaItems(all.map { MediaItem.fromUri(it.uri) }, index, 0L)
+        c.prepare()
+        c.play()
     }
 
-    private fun refreshInfo() {
-        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-        val permission = Build.VERSION.SDK_INT < 23 ||
-            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-        val version = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
-        val network = if (permission) runCatching { networkName(if (Build.VERSION.SDK_INT >= 24) tm.dataNetworkType else tm.networkType) }.getOrDefault("غير متاح") else "يتطلب إذن قراءة حالة الهاتف"
-        val operator = if (permission) runCatching { tm.networkOperatorName.ifBlank { "غير معروف" } }.getOrDefault("غير متاح") else "مقيد بالصلاحية"
-        val sim = if (permission) runCatching { simStateName(tm.simState) }.getOrDefault("غير متاح") else "مقيد بالصلاحية"
-        val phone = if (packageManager.hasSystemFeature("android.hardware.telephony")) "يدعم الاتصال الخلوي" else "لا توجد ميزة اتصال خلوي معلنة"
-        infoText.text = "إصدار النظام: $version\nالشركة المصنّعة: ${Build.MANUFACTURER}\nالجهاز: ${Build.MODEL}\nحالة الاتصال: $phone\nنوع شبكة البيانات: $network\nمشغل الشبكة: $operator\nحالة SIM: $sim"
-        permissionText.text = "READ_PHONE_STATE: ${if (permission) "ممنوحة" else "غير ممنوحة"}\nالروت: لا يتم افتراض وجوده أو استخدامه\nتغيير وضع الشبكة مباشرة: يعتمد على صلاحيات النظام والشركة المصنّعة"
+    private var currentItems: List<MediaEntry> = emptyList()
+
+    private fun hasMediaPermission(): Boolean {
+        val needed = mediaPermissions()
+        return needed.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
     }
 
-    private fun requestPhonePermissionIfNeeded(force: Boolean = false) {
-        if (Build.VERSION.SDK_INT >= 23 &&
-            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), 44)
-        } else if (force) {
-            Toast.makeText(this, "الصلاحية ممنوحة بالفعل أو غير مطلوبة", Toast.LENGTH_SHORT).show()
-        }
+    private fun mediaPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 44) {
-            refreshInfo()
-            Toast.makeText(this, if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) "تم منح الصلاحية" else "لم يتم منح الصلاحية", Toast.LENGTH_SHORT).show()
-        }
-    }
+    private fun requestMediaPermissions() = requestPermissions.launch(mediaPermissions())
 
-    private fun openNetworkSettings(mode: String) {
-        // Many Play Store network-mode utilities do not change the modem directly:
-        // they launch the manufacturer's hidden RadioInfo/testing screen when exported.
-        val hiddenScreens = listOf(
-            Intent(Intent.ACTION_MAIN).setClassName("com.android.settings", "com.android.settings.RadioInfo"),
-            Intent(Intent.ACTION_MAIN).setClassName("com.android.phone", "com.android.phone.settings.RadioInfo"),
-            Intent(Intent.ACTION_MAIN).setClassName("com.android.settings", "com.android.settings.TestingSettings")
-        )
-        for (candidate in hiddenScreens) {
-            try {
-                candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(candidate)
-                Toast.makeText(this, "اختر Preferred network type ثم حدد $mode", Toast.LENGTH_LONG).show()
-                return
-            } catch (_: Exception) {
-                // The activity may be absent or protected on this manufacturer.
-            }
-        }
-
-        val fallbacks = listOf(
-            Intent("android.settings.NETWORK_OPERATOR_SETTINGS"),
-            Intent(Settings.ACTION_WIRELESS_SETTINGS),
-            Intent(Settings.ACTION_SETTINGS)
-        )
-        for (candidate in fallbacks) {
-            try {
-                if (candidate.resolveActivity(packageManager) != null) {
-                    startActivity(candidate)
-                    Toast.makeText(this, "لم يسمح الهاتف بفتح القائمة المتقدمة. ابحث عن نوع الشبكة المفضل واختر $mode إذا كان متاحاً.", Toast.LENGTH_LONG).show()
-                    return
+    private fun loadMedia() {
+        if (!hasMediaPermission()) return
+        val result = mutableListOf<MediaEntry>()
+        val volumes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.getExternalVolumeNames(this) else setOf("external")
+        for (volume in volumes) {
+            for ((isVideo, collection) in listOf(false to MediaStore.Audio.Media.getContentUri(volume), true to MediaStore.Video.Media.getContentUri(volume))) {
+                val projection = if (isVideo) arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                    else arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)
+                val sort = if (isVideo) "${MediaStore.Video.Media.DATE_ADDED} DESC" else "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+                runCatching {
+                    contentResolver.query(collection, projection, null, null, sort)?.use { cursor ->
+                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                        val titleCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME.takeIf { isVideo } ?: MediaStore.Audio.Media.TITLE)
+                        val durationCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
+                        val folderCol = cursor.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.BUCKET_DISPLAY_NAME else MediaStore.Audio.Media.ALBUM)
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getLong(idCol)
+                            val uri = Uri.withAppendedPath(collection, id.toString())
+                            result += MediaEntry(uri, cursor.getString(titleCol) ?: "بدون عنوان", "", cursor.getLong(durationCol), isVideo, cursor.getString(folderCol) ?: "ملفات أخرى")
+                        }
+                    }
                 }
-            } catch (_: Exception) {
-                // Try the next system settings screen.
             }
         }
-        Toast.makeText(this, "إعدادات الشبكة غير متاحة على هذا الجهاز", Toast.LENGTH_LONG).show()
+        currentItems = result
+        runOnUiThread { /* Compose refreshes through its load callback state */ }
+        mediaState = result
     }
 
-    private fun networkName(type: Int): String = when (type) {
-        TelephonyManager.NETWORK_TYPE_UNKNOWN -> "غير معروف"
-        TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_EDGE,
-        TelephonyManager.NETWORK_TYPE_CDMA, TelephonyManager.NETWORK_TYPE_1xRTT,
-        TelephonyManager.NETWORK_TYPE_IDEN -> "2G / قديم"
-        TelephonyManager.NETWORK_TYPE_UMTS, TelephonyManager.NETWORK_TYPE_EVDO_0,
-        TelephonyManager.NETWORK_TYPE_EVDO_A, TelephonyManager.NETWORK_TYPE_HSDPA,
-        TelephonyManager.NETWORK_TYPE_HSUPA, TelephonyManager.NETWORK_TYPE_HSPA,
-        TelephonyManager.NETWORK_TYPE_EVDO_B, TelephonyManager.NETWORK_TYPE_EHRPD,
-        TelephonyManager.NETWORK_TYPE_HSPAP -> "3G / WCDMA أو CDMA"
-        TelephonyManager.NETWORK_TYPE_LTE -> "4G LTE"
-        else -> if (Build.VERSION.SDK_INT >= 29 && type == TelephonyManager.NETWORK_TYPE_NR) "5G NR" else "نوع شبكة آخر (الرمز $type)"
+    private var mediaState by mutableStateOf<List<MediaEntry>>(emptyList())
+    override fun onDestroy() {
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        super.onDestroy()
     }
 
-    private fun simStateName(state: Int): String = when (state) {
-        TelephonyManager.SIM_STATE_READY -> "جاهزة"
-        TelephonyManager.SIM_STATE_ABSENT -> "غير موجودة"
-        TelephonyManager.SIM_STATE_PIN_REQUIRED -> "تتطلب PIN"
-        TelephonyManager.SIM_STATE_PUK_REQUIRED -> "تتطلب PUK"
-        TelephonyManager.SIM_STATE_NETWORK_LOCKED -> "مقفلة على الشبكة"
-        else -> "غير معروفة ($state)"
-    }
-
-    private fun addSection(title: String) { addText(title, 18f, dark, true, 16) }
-
-    private fun addText(value: String, size: Float, color: Int, bold: Boolean, top: Int) {
-        val v = TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(color)
-            if (bold) setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.RIGHT
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            setPadding(dp(2), dp(top), dp(2), dp(8))
+    @Composable
+    private fun PlayerApp(onPlay: (MediaEntry) -> Unit, onLoad: () -> Unit, permissionGranted: Boolean) {
+        var tab by remember { mutableStateOf("الكل") }
+        var query by remember { mutableStateOf("") }
+        var selected by remember { mutableStateOf<MediaEntry?>(null) }
+        var refresh by remember { mutableIntStateOf(0) }
+        val itemsNow = mediaState
+        val filtered = itemsNow.filter {
+            (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) &&
+                (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true))
         }
-        root.addView(v, matchWrap())
-    }
-
-    private fun addPanel(value: String): TextView {
-        val v = TextView(this).apply {
-            text = value
-            textSize = 14f
-            setTextColor(ink)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            setBackgroundColor(Color.WHITE)
-            gravity = Gravity.RIGHT
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+        MaterialTheme(colorScheme = darkColorScheme(primary = Orange, background = Ink, surface = Panel)) {
+            Column(Modifier.fillMaxSize().background(Ink).padding(horizontal = 18.dp)) {
+                Spacer(Modifier.height(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("MEDIA PLAYER", color = Orange, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                        Text("مشغل الوسائط", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    IconButton(onClick = { onLoad(); refresh++ }) { Icon(Icons.Default.Refresh, null, tint = Color.White) }
+                }
+                Spacer(Modifier.height(16.dp))
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.LibraryMusic, null, tint = Orange, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text("مكتبتك بين يديك", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("${itemsNow.count { it.isVideo }} فيديو • ${itemsNow.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…", color = Muted) }, leadingIcon = { Icon(Icons.Default.Search, null, tint = Muted) }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Orange, unfocusedBorderColor = Color.DarkGray))
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("الكل", "الفيديو", "الموسيقى").forEach { name ->
+                        FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Orange, selectedLabelColor = Color.Black, labelColor = Color.White))
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (!permissionGranted) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.FolderOpen, null, tint = Orange, modifier = Modifier.size(48.dp))
+                            Text("اسمح بالوصول إلى ملفات الوسائط لعرض مكتبتك", color = Color.White)
+                            Button(onClick = { requestMediaPermissions() }, colors = ButtonDefaults.buttonColors(containerColor = Orange)) { Text("منح الإذن", color = Color.Black) }
+                        }
+                    }
+                } else if (filtered.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.VideoLibrary, null, tint = Muted, modifier = Modifier.size(48.dp))
+                            Text(if (itemsNow.isEmpty()) "لم يتم العثور على ملفات وسائط" else "لا توجد نتائج مطابقة", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text("ضع ملفات الصوت والفيديو في جهازك ثم حدّث المكتبة", color = Muted, fontSize = 12.sp)
+                            TextButton(onClick = { onLoad(); refresh++ }) { Text("تحديث المكتبة", color = Orange) }
+                        }
+                    }
+                } else {
+                    Text("ملفاتك (${filtered.size})", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(filtered, key = { it.uri.toString() }) { entry ->
+                            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).clickable { selected = entry; onPlay(entry) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(48.dp).background(Color(0xFF292B35), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                                    Icon(if (entry.isVideo) Icons.Default.PlayCircle else Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(26.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.folder, color = Muted, fontSize = 12.sp)
+                                }
+                                IconButton(onClick = { selected = entry; onPlay(entry) }) { Icon(Icons.Default.PlayArrow, null, tint = Orange) }
+                            }
+                        }
+                    }
+                }
+                selected?.let { entry ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF282A32)), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.GraphicEq, null, tint = Orange)
+                            Spacer(Modifier.width(8.dp))
+                            Text(entry.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = { mediaController?.playWhenReady = !(mediaController?.isPlaying ?: false) }) { Icon(if (mediaController?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Orange) }
+                            IconButton(onClick = { mediaController?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
+                            IconButton(onClick = { selected = null }) { Icon(Icons.Default.Close, null, tint = Muted) }
+                        }
+                    }
+                }
+            }
         }
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.bottomMargin = dp(8)
-        root.addView(v, lp)
-        return v
     }
-
-    private fun addButton(label: String, color: Int, action: () -> Unit) {
-        val b = Button(this).apply {
-            text = label
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(color)
-            setOnClickListener { action() }
-        }
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
-        lp.bottomMargin = dp(8)
-        root.addView(b, lp)
-    }
-
-    private fun matchWrap() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 }
