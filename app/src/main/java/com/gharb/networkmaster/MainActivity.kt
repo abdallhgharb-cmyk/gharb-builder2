@@ -2,6 +2,8 @@ package com.gharb.mediaplayerpro
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -14,6 +16,7 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +50,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val Ink = Color(0xFF101116)
 private val Panel = Color(0xFF1C1E26)
@@ -53,6 +59,35 @@ private val Orange = Color(0xFFFF8A32)
 private val Muted = Color(0xFF9A9DA8)
 
 data class MediaEntry(val uri: Uri, val title: String, val artist: String, val duration: Long, val isVideo: Boolean, val folder: String)
+
+@Composable
+private fun VideoThumbnail(uri: Uri) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                    retriever.setDataSource(descriptor.fileDescriptor)
+                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+    if (bitmap != null) {
+        Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = "معاينة الفيديو",
+            modifier = Modifier.size(width = 76.dp, height = 54.dp))
+    } else {
+        Box(Modifier.size(width = 76.dp, height = 54.dp).background(Color(0xFF292B35), RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.PlayCircle, null, tint = Orange, modifier = Modifier.size(28.dp))
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -205,6 +240,7 @@ class MainActivity : ComponentActivity() {
         var showPlayer by remember { mutableStateOf(false) }
         var fullScreen by remember { mutableStateOf(false) }
         var landscape by remember { mutableStateOf(false) }
+        var autoRotate by remember { mutableStateOf(false) }
         val context = LocalContext.current
 
         LaunchedEffect(controller) {
@@ -283,7 +319,10 @@ class MainActivity : ComponentActivity() {
                                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             }
                         }) { Text(if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) "ملاءمة" else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "قص/تكبير" else "ملء", color = Color.White) }
-                        TextButton(onClick = { landscape = !landscape; requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }) { Text("تدوير", color = Color.White) }
+                        TextButton(onClick = {
+                            autoRotate = !autoRotate
+                            requestedOrientation = if (autoRotate) ActivityInfo.SCREEN_ORIENTATION_SENSOR else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        }) { Text(if (autoRotate) "التدوير التلقائي: يعمل" else "التدوير التلقائي: متوقف", color = if (autoRotate) Orange else Color.White) }
                         TextButton(onClick = {
                             hd = !hd
                             val builder = controller.trackSelectionParameters.buildUpon()
@@ -342,7 +381,11 @@ class MainActivity : ComponentActivity() {
                                 onPlay(entry)
                                 if (entry.isVideo) showPlayer = true
                             }.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (entry.isVideo) Icons.Default.VideoFile else Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(30.dp))
+                                if (entry.isVideo) {
+                                    VideoThumbnail(entry.uri)
+                                } else {
+                                    Icon(Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(42.dp))
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(entry.title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
