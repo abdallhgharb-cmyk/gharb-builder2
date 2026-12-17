@@ -249,9 +249,9 @@ class MainActivity : ComponentActivity() {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(selected?.title ?: "الفيديو", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         IconButton(onClick = onPip) { Icon(Icons.Default.PictureInPictureAlt, "نافذة عائمة", tint = Orange) }
-                        IconButton(onClick = { fullScreen = !fullScreen; setImmersive(fullScreen) }) { Icon(if (fullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "ملء الشاشة", tint = Orange) }
+                        IconButton(onClick = { fullScreen = !fullScreen; applyImmersive(fullScreen) }) { Icon(if (fullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "ملء الشاشة", tint = Orange) }
                         IconButton(onClick = { landscape = !landscape; requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }) { Icon(Icons.Default.ScreenRotation, "تدوير الشاشة", tint = Color.White) }
-                        IconButton(onClick = { showPlayer = false; fullScreen = false; setImmersive(false) }) { Icon(Icons.Default.Close, "إغلاق", tint = Muted) }
+                        IconButton(onClick = { showPlayer = false; fullScreen = false; applyImmersive(false) }) { Icon(Icons.Default.Close, "إغلاق", tint = Muted) }
                     }
                     Slider(
                         value = if (dragging) seekValue else if (duration > 0) position.toFloat().coerceIn(0f, duration.toFloat()) else 0f,
@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text(if (hd) "HD: تشغيل" else "HD", color = Orange) }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { fullScreen = !fullScreen; setImmersive(fullScreen) }) { Text("تكبير الشاشة", color = Color.White) }
+                        TextButton(onClick = { fullScreen = !fullScreen; applyImmersive(fullScreen) }) { Text("تكبير الشاشة", color = Color.White) }
                         TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }) { Text("إظهار كامل الإطار", color = Color.White) }
                         TextButton(onClick = onPip) { Text("نافذة عائمة", color = Orange) }
                     }
@@ -366,7 +366,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setImmersive(enabled: Boolean) {
+    private fun applyImmersive(enabled: Boolean) {
         WindowCompat.setDecorFitsSystemWindows(window, !enabled)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (enabled) controller.hide(WindowInsetsCompat.Type.systemBars())
