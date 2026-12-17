@@ -28,13 +28,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView\nimport androidx.media3.ui.PlayerView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.PlayerView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.ui.PlayerView
 import com.google.common.util.concurrent.ListenableFuture
 
 private val Ink = Color(0xFF101116)
@@ -47,12 +47,15 @@ data class MediaEntry(val uri: Uri, val title: String, val artist: String, val d
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
-    private var permissionState by mutableStateOf(false)\n    private var controllerState by mutableStateOf<MediaController?>(null)\n    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionState = hasMediaPermission(); loadMedia() }
+    private var permissionState by mutableStateOf(false)
+    private var controllerState by mutableStateOf<MediaController?>(null)
+    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionState = hasMediaPermission(); loadMedia() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         connectController()
-        permissionState = hasMediaPermission()\n        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = permissionState) }
+        permissionState = hasMediaPermission()
+        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = permissionState) }
         if (!hasMediaPermission()) requestMediaPermissions() else loadMedia()
     }
 
@@ -126,7 +129,8 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var selected by remember { mutableStateOf<MediaEntry?>(null) }
         var refresh by remember { mutableIntStateOf(0) }
-        val itemsNow = mediaState\n        val activeController = controllerState
+        val itemsNow = mediaState
+        val activeController = controllerState
         val filtered = itemsNow.filter {
             (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) &&
                 (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true))
