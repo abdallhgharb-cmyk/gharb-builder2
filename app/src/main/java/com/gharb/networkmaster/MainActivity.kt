@@ -3,6 +3,7 @@ package com.gharb.mediaplayerpro
 import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.ComponentName
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
@@ -33,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
@@ -103,10 +107,11 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun canReadAudio(): Boolean =
-        Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.READ_MEDIA_AUDIO)
+        if (Build.VERSION.SDK_INT < 33) granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        else granted(Manifest.permission.READ_MEDIA_AUDIO)
 
     private fun canReadVideo(): Boolean = when {
-        Build.VERSION.SDK_INT < 33 -> true
+        Build.VERSION.SDK_INT < 33 -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
         Build.VERSION.SDK_INT >= 34 -> granted(Manifest.permission.READ_MEDIA_VIDEO) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         else -> granted(Manifest.permission.READ_MEDIA_VIDEO)
     }
@@ -196,6 +201,8 @@ class MainActivity : ComponentActivity() {
         var rotated by remember { mutableStateOf(false) }
         var hd by remember { mutableStateOf(false) }
         var showPlayer by remember { mutableStateOf(false) }
+        var fullScreen by remember { mutableStateOf(false) }
+        var landscape by remember { mutableStateOf(false) }
         val context = LocalContext.current
 
         LaunchedEffect(controller) {
@@ -220,9 +227,9 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (showPlayer && selected?.isVideo == true && controller != null) {
-                    Card(colors = CardDefaults.cardColors(containerColor = Color.Black), modifier = Modifier.fillMaxWidth()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color.Black), modifier = Modifier.fillMaxWidth().then(if (fullScreen) Modifier.weight(1f) else Modifier)) {
                         AndroidView(
-                            modifier = Modifier.fillMaxWidth().height(220.dp),
+                            modifier = Modifier.fillMaxWidth().then(if (fullScreen) Modifier.heightIn(min = 260.dp).weight(1f) else Modifier.height(220.dp)),
                             factory = { ctx -> PlayerView(ctx).apply {
                                 player = controller
                                 useController = false
@@ -233,14 +240,16 @@ class MainActivity : ComponentActivity() {
                             update = { view ->
                                 view.player = controller
                                 view.resizeMode = resizeMode
-                                view.rotation = if (rotated) 90f else 0f
+                                view.rotation = 0f
                             }
                         )
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(selected?.title ?: "الفيديو", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         IconButton(onClick = onPip) { Icon(Icons.Default.PictureInPictureAlt, "نافذة عائمة", tint = Orange) }
-                        IconButton(onClick = { showPlayer = false }) { Icon(Icons.Default.Close, "إغلاق", tint = Muted) }
+                        IconButton(onClick = { fullScreen = !fullScreen; setImmersive(fullScreen) }) { Icon(if (fullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "ملء الشاشة", tint = Orange) }
+                        IconButton(onClick = { landscape = !landscape; requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }) { Icon(Icons.Default.ScreenRotation, "تدوير الشاشة", tint = Color.White) }
+                        IconButton(onClick = { showPlayer = false; fullScreen = false; setImmersive(false) }) { Icon(Icons.Default.Close, "إغلاق", tint = Muted) }
                     }
                     Slider(
                         value = if (dragging) seekValue else if (duration > 0) position.toFloat().coerceIn(0f, duration.toFloat()) else 0f,
@@ -272,7 +281,7 @@ class MainActivity : ComponentActivity() {
                                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             }
                         }) { Text(if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) "ملاءمة" else if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) "قص/تكبير" else "ملء", color = Color.White) }
-                        TextButton(onClick = { rotated = !rotated }) { Text("تدوير", color = Color.White) }
+                        TextButton(onClick = { landscape = !landscape; requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }) { Text("تدوير", color = Color.White) }
                         TextButton(onClick = {
                             hd = !hd
                             val builder = controller.trackSelectionParameters.buildUpon()
@@ -281,26 +290,28 @@ class MainActivity : ComponentActivity() {
                         }) { Text(if (hd) "HD: تشغيل" else "HD", color = Orange) }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM }) { Text("تكبير الشاشة", color = Color.White) }
+                        TextButton(onClick = { fullScreen = !fullScreen; setImmersive(fullScreen) }) { Text("تكبير الشاشة", color = Color.White) }
                         TextButton(onClick = { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT }) { Text("إظهار كامل الإطار", color = Color.White) }
                         TextButton(onClick = onPip) { Text("نافذة عائمة", color = Orange) }
                     }
                 }
 
-                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                if (!fullScreen) Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Column(Modifier.padding(13.dp)) {
                         Text("مكتبة الوسائط", color = Color.White, fontWeight = FontWeight.Bold)
                         Text("${items.count { it.isVideo }} فيديو • ${items.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
                         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(12.dp))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                if (!fullScreen) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
                     listOf("الكل", "الفيديو", "الموسيقى").forEach { name ->
                         FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Orange, selectedLabelColor = Color.Black, labelColor = Color.White))
                     }
                 }
                 val filtered = items.filter { (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) && (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true)) }
-                if (!permissionGranted) {
+                if (fullScreen) {
+                    Spacer(Modifier.height(4.dp))
+                } else if (!permissionGranted) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("اسمح بالوصول إلى ملفات الصوت والفيديو", color = Color.White)
@@ -345,6 +356,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun setImmersive(enabled: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, !enabled)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (enabled) controller.hide(WindowInsetsCompat.Type.systemBars())
+        else controller.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun timeText(ms: Long): String {
