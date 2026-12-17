@@ -99,9 +99,19 @@ class MainActivity : ComponentActivity() {
         c.play()
     }
 
-    private fun hasMediaPermission(): Boolean = mediaPermissions().any { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED } &&
-        (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED)
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun canReadAudio(): Boolean =
+        Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.READ_MEDIA_AUDIO)
+
+    private fun canReadVideo(): Boolean = when {
+        Build.VERSION.SDK_INT < 33 -> true
+        Build.VERSION.SDK_INT >= 34 -> granted(Manifest.permission.READ_MEDIA_VIDEO) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else -> granted(Manifest.permission.READ_MEDIA_VIDEO)
+    }
+
+    private fun hasMediaPermission(): Boolean = canReadAudio() || canReadVideo()
 
     private fun mediaPermissions(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
@@ -112,14 +122,19 @@ class MainActivity : ComponentActivity() {
     private fun requestMediaPermissions() { requestPermissions.launch(mediaPermissions()) }
 
     private fun loadMedia() {
-        if (!hasMediaPermission()) return
+        val readAudio = canReadAudio()
+        val readVideo = canReadVideo()
+        if (!readAudio && !readVideo) {
+            mediaState = emptyList()
+            return
+        }
         val result = mutableListOf<MediaEntry>()
         val volumes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.getExternalVolumeNames(this) else setOf("external")
         for (volume in volumes) {
-            val sources = listOf(
-                Triple(false, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)),
-                Triple(true, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME))
-            )
+            val sources = buildList {
+                if (readAudio) add(Triple(false, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)))
+                if (readVideo) add(Triple(true, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME)))
+            }
             for ((isVideo, collection, projection) in sources) {
                 val sort = if (isVideo) "${MediaStore.Video.Media.DATE_ADDED} DESC" else "${MediaStore.Audio.Media.DATE_ADDED} DESC"
                 runCatching {
