@@ -28,7 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.viewinterop.AndroidView\nimport androidx.media3.ui.PlayerView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -47,19 +47,19 @@ data class MediaEntry(val uri: Uri, val title: String, val artist: String, val d
 class MainActivity : ComponentActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
-    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { loadMedia() }
+    private var permissionState by mutableStateOf(false)\n    private var controllerState by mutableStateOf<MediaController?>(null)\n    private val requestPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionState = hasMediaPermission(); loadMedia() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         connectController()
-        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = hasMediaPermission()) }
+        permissionState = hasMediaPermission()\n        setContent { PlayerApp(onPlay = { item -> play(item) }, onLoad = { loadMedia() }, permissionGranted = permissionState) }
         if (!hasMediaPermission()) requestMediaPermissions() else loadMedia()
     }
 
     private fun connectController() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture?.addListener({ runCatching { mediaController = controllerFuture?.get() } }, ContextCompat.getMainExecutor(this))
+        controllerFuture?.addListener({ runCatching { mediaController = controllerFuture?.get(); controllerState = mediaController } }, ContextCompat.getMainExecutor(this))
     }
 
     private fun play(item: MediaEntry) {
@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
         val result = mutableListOf<MediaEntry>()
         val volumes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.getExternalVolumeNames(this) else setOf("external")
         for (volume in volumes) {
-            for ((isVideo, collection) in listOf(false to MediaStore.Audio.Media.getContentUri(volume), true to MediaStore.Video.Media.getContentUri(volume))) {
+            for ((isVideo, collection) in listOf(false to (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(volume) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), true to (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(volume) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI))) {
                 val projection = if (isVideo) arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION, MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
                     else arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM)
                 val sort = if (isVideo) "${MediaStore.Video.Media.DATE_ADDED} DESC" else "${MediaStore.Audio.Media.DATE_ADDED} DESC"
@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var selected by remember { mutableStateOf<MediaEntry?>(null) }
         var refresh by remember { mutableIntStateOf(0) }
-        val itemsNow = mediaState
+        val itemsNow = mediaState\n        val activeController = controllerState
         val filtered = itemsNow.filter {
             (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) &&
                 (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true))
@@ -204,8 +204,8 @@ class MainActivity : ComponentActivity() {
                             Icon(Icons.Default.GraphicEq, null, tint = Orange)
                             Spacer(Modifier.width(8.dp))
                             Text(entry.title, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { mediaController?.playWhenReady = !(mediaController?.isPlaying ?: false) }) { Icon(if (mediaController?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Orange) }
-                            IconButton(onClick = { mediaController?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
+                            IconButton(onClick = { activeController?.playWhenReady = !(activeController?.isPlaying ?: false) }) { Icon(if (activeController?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = Orange) }
+                            IconButton(onClick = { activeController?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, null, tint = Color.White) }
                             IconButton(onClick = { selected = null }) { Icon(Icons.Default.Close, null, tint = Muted) }
                         }
                     }
