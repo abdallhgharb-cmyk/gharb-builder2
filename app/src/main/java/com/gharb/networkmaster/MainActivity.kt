@@ -58,7 +58,20 @@ private val Panel = Color(0xFF1C1E26)
 private val Orange = Color(0xFFFF8A32)
 private val Muted = Color(0xFF9A9DA8)
 
-data class MediaEntry(val uri: Uri, val title: String, val artist: String, val duration: Long, val isVideo: Boolean, val folder: String)
+data class MediaEntry(val uri: Uri, val title: String, val artist: String, val duration: Long, val isVideo: Boolean, val folder: String, val isImage: Boolean = false)
+
+@Composable
+private fun GalleryThumbnail(uri: Uri) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            try { context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) } }
+            catch (_: Exception) { null }
+        }
+    }
+    if (bitmap != null) Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = "صورة", modifier = Modifier.size(54.dp))
+    else Icon(Icons.Default.Image, null, tint = Orange, modifier = Modifier.size(42.dp))
+}
 
 @Composable
 private fun VideoThumbnail(uri: Uri) {
@@ -146,17 +159,23 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33) granted(Manifest.permission.READ_EXTERNAL_STORAGE)
         else granted(Manifest.permission.READ_MEDIA_AUDIO)
 
+    private fun canReadImages(): Boolean = when {
+        Build.VERSION.SDK_INT < 33 -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        Build.VERSION.SDK_INT >= 34 -> granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else -> granted(Manifest.permission.READ_MEDIA_IMAGES)
+    }
+
     private fun canReadVideo(): Boolean = when {
         Build.VERSION.SDK_INT < 33 -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
         Build.VERSION.SDK_INT >= 34 -> granted(Manifest.permission.READ_MEDIA_VIDEO) || granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         else -> granted(Manifest.permission.READ_MEDIA_VIDEO)
     }
 
-    private fun hasMediaPermission(): Boolean = canReadAudio() || canReadVideo()
+    private fun hasMediaPermission(): Boolean = canReadAudio() || canReadVideo() || canReadImages()
 
     private fun mediaPermissions(): Array<String> = when {
-        Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES)
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
@@ -165,7 +184,8 @@ class MainActivity : ComponentActivity() {
     private fun loadMedia() {
         val readAudio = canReadAudio()
         val readVideo = canReadVideo()
-        if (!readAudio && !readVideo) {
+        val readImages = canReadImages()
+        if (!readAudio && !readVideo && !readImages) {
             mediaState = emptyList()
             return
         }
@@ -192,6 +212,20 @@ class MainActivity : ComponentActivity() {
                             result += MediaEntry(uri, cursor.getString(titleCol) ?: "بدون عنوان", "", cursor.getLong(durationCol), isVideo,
                                 if (folderCol >= 0) cursor.getString(folderCol) ?: "ملفات أخرى" else "ملفات أخرى")
                         }
+                    }
+                }
+            }
+        }
+        if (readImages) {
+            val images = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL) else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            runCatching {
+                contentResolver.query(images, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.BUCKET_DISPLAY_NAME), null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val folderCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        val uri = Uri.withAppendedPath(images, cursor.getLong(idCol).toString())
+                        result += MediaEntry(uri, cursor.getString(titleCol) ?: "صورة", "", 0L, false, cursor.getString(folderCol) ?: "الصور", true)
                     }
                 }
             }
@@ -340,7 +374,7 @@ class MainActivity : ComponentActivity() {
                 if (!fullScreen) Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Column(Modifier.padding(13.dp)) {
                         Text("مكتبة الوسائط", color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("${items.count { it.isVideo }} فيديو • ${items.count { !it.isVideo }} ملف صوتي", color = Muted, fontSize = 12.sp)
+                        Text("${items.count { it.isVideo }} فيديو • ${items.count { !it.isVideo && !it.isImage }} صوت • ${items.count { it.isImage }} صورة", color = Muted, fontSize = 12.sp)
                         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ابحث عن ملف أو مجلد…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(12.dp))
                     }
                 }
@@ -351,11 +385,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (!fullScreen) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                    listOf("الكل", "الفيديو", "الموسيقى").forEach { name ->
+                    listOf("الكل", "الفيديو", "الموسيقى", "الصور").forEach { name ->
                         FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Orange, selectedLabelColor = Color.Black, labelColor = Color.White))
                     }
                 }
-                val filtered = items.filter { (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo)) && (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true)) }
+                val filtered = items.filter { (tab == "الكل" || (tab == "الفيديو" && it.isVideo) || (tab == "الموسيقى" && !it.isVideo && !it.isImage) || (tab == "الصور" && it.isImage)) && (query.isBlank() || it.title.contains(query, true) || it.folder.contains(query, true)) }
                 if (fullScreen) {
                     Spacer(Modifier.height(4.dp))
                 } else if (!permissionGranted) {
@@ -383,6 +417,8 @@ class MainActivity : ComponentActivity() {
                             }.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (entry.isVideo) {
                                     VideoThumbnail(entry.uri)
+                                } else if (entry.isImage) {
+                                    GalleryThumbnail(entry.uri)
                                 } else {
                                     Icon(Icons.Default.MusicNote, null, tint = Orange, modifier = Modifier.size(42.dp))
                                 }
