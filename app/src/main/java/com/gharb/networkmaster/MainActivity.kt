@@ -61,6 +61,19 @@ private val Muted = Color(0xFF9A9DA8)
 data class MediaEntry(val uri: Uri, val title: String, val artist: String, val duration: Long, val isVideo: Boolean, val folder: String, val isImage: Boolean = false)
 
 @Composable
+private fun GalleryPreview(uri: Uri) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            try { context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) } }
+            catch (_: Exception) { null }
+        }
+    }
+    if (bitmap != null) Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = "معاينة الصورة", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp))
+    else Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { Icon(Icons.Default.Image, null, tint = Orange, modifier = Modifier.size(52.dp)) }
+}
+
+@Composable
 private fun GalleryThumbnail(uri: Uri) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
@@ -412,7 +425,7 @@ class MainActivity : ComponentActivity() {
                         items(filtered, key = { it.uri.toString() }) { entry ->
                             Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(13.dp)).clickable {
                                 selected = entry
-                                onPlay(entry)
+                                if (!entry.isImage) onPlay(entry)
                                 if (entry.isVideo) showPlayer = true
                             }.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (entry.isVideo) {
@@ -428,12 +441,19 @@ class MainActivity : ComponentActivity() {
                                     Text(entry.folder, color = Muted, fontSize = 11.sp)
                                 }
                                 Text(timeText(entry.duration), color = Muted, fontSize = 11.sp)
-                                IconButton(onClick = { selected = entry; onPlay(entry); if (entry.isVideo) showPlayer = true }) { Icon(Icons.Default.PlayArrow, null, tint = Orange) }
+                                if (!entry.isImage) IconButton(onClick = { selected = entry; onPlay(entry); if (entry.isVideo) showPlayer = true }) { Icon(Icons.Default.PlayArrow, null, tint = Orange) }
                             }
                         }
                     }
                 }
-                if (selected != null && (!showPlayer || selected?.isVideo != true)) {
+                if (selected?.isImage == true && !fullScreen) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                        Column(Modifier.padding(10.dp)) {
+                            GalleryPreview(selected!!.uri)
+                            Text(selected!!.title, color = Color.White, modifier = Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else if (selected != null && (!showPlayer || selected?.isVideo != true)) {
                     Row(Modifier.fillMaxWidth().background(Color(0xFF292B35), RoundedCornerShape(12.dp)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.GraphicEq, null, tint = Orange)
                         Text(selected?.title ?: "", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
